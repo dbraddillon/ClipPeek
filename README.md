@@ -12,7 +12,8 @@ Not affiliated with or endorsed by TikTok.
    Otherwise Android keeps sending TikTok links to it.
 3. Open ClipPeek, tap **Open app settings**, then **Open by default > Add link**, and tick every address.
 
-Then tap any TikTok link. Requires Android 7 or newer.
+Then tap any TikTok link. Audio keeps playing if you leave the app or turn the screen off; press back or
+swipe the app away to stop it. Requires Android 7 or newer.
 
 ## Build
 

@@ -9,6 +9,7 @@ namespace ClipPeek;
 
 [Activity(Label = "@string/app_name", MainLauncher = true, Exported = true,
     Theme = "@android:style/Theme.DeviceDefault.NoActionBar",
+    LaunchMode = LaunchMode.SingleTask, // one player at a time, so two clips never play over each other
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize |
                            ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize)]
 [IntentFilter([Intent.ActionView],
@@ -46,16 +47,36 @@ public class MainActivity : Activity
         }
     }
 
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        // Reopening from the launcher or the notification keeps the current clip.
+        if (intent?.DataString is null) return;
+        Intent = intent;
+        Recreate();
+    }
+
     private void Play(string id)
     {
-        _web = new WebView(this);
+        _web = new BackgroundWebView(this);
         _web.SetBackgroundColor(Color.Black);
         _web.Settings.JavaScriptEnabled = true;
         _web.Settings.DomStorageEnabled = true;
         _web.Settings.MediaPlaybackRequiresUserGesture = false;
-        _web.SetWebViewClient(new StayPut());
+        _web.SetWebViewClient(new PlayerClient());
         SetContent(_web);
         _web.LoadUrl($"https://www.tiktok.com/player/v1/{id}?autoplay=1&loop=1&rel=0&fullscreen_button=0");
+
+        if (!OperatingSystem.IsAndroidVersionAtLeast(26)) return;
+        try
+        {
+            StartForegroundService(new Intent(this, typeof(PlaybackService)));
+        }
+        catch (Java.Lang.IllegalStateException ex)
+        {
+            // Android refuses this if the app was left while still loading.
+            Android.Util.Log.Warn("ClipPeek", ex.ToString());
+        }
     }
 
     private void ShowMessage(string message)
@@ -99,22 +120,11 @@ public class MainActivity : Activity
         SetContentView(frame);
     }
 
-    protected override void OnPause()
-    {
-        _web?.OnPause();
-        base.OnPause();
-    }
-
-    protected override void OnResume()
-    {
-        base.OnResume();
-        _web?.OnResume();
-    }
-
     protected override void OnDestroy()
     {
         if (_web is not null)
         {
+            StopService(new Intent(this, typeof(PlaybackService)));
             // Nothing carries over to the next video.
             CookieManager.Instance?.RemoveAllCookies(null);
             WebStorage.Instance?.DeleteAllData();
@@ -126,9 +136,32 @@ public class MainActivity : Activity
         base.OnDestroy();
     }
 
-    /// <summary>Blocks every navigation away from the player: no feed, no "open in app".</summary>
-    private sealed class StayPut : WebViewClient
+    /// <summary>Tells the page it is still visible after the app is left, so playback continues.</summary>
+    private sealed class BackgroundWebView(Context context) : WebView(context)
     {
+        protected override void OnWindowVisibilityChanged(ViewStates visibility) =>
+            base.OnWindowVisibilityChanged(ViewStates.Visible);
+    }
+
+    private sealed class PlayerClient : WebViewClient
+    {
+        // The player autoplays muted. Unmute once, when playback first starts, using the embed
+        // player's message API; muting by hand afterwards sticks.
+        private const string Unmute = """
+            (() => {
+              const timer = setInterval(() => {
+                const video = document.querySelector('video');
+                if (!video || video.paused || video.currentTime === 0) return;
+                clearInterval(timer);
+                window.postMessage({ type: 'unMute', 'x-tiktok-player': true }, '*');
+              }, 200);
+              setTimeout(() => clearInterval(timer), 15000);
+            })();
+            """;
+
+        public override void OnPageFinished(WebView? view, string? url) => view?.EvaluateJavascript(Unmute, null);
+
+        // Blocks every navigation away from the player: no feed, no "open in app".
         public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request) => true;
     }
 }
