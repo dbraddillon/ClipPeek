@@ -18,6 +18,29 @@ namespace ClipPeek;
     DataHosts = ["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"])]
 public class MainActivity : Activity
 {
+    private const string PageOrigin = "https://app.clippeek/";
+
+    // TikTok shows a "Watch this video on TikTok" page when the player URL is opened directly,
+    // so it is framed in a page of our own. The player autoplays muted: unmute once, when playback
+    // first starts, using its message API; muting by hand afterwards sticks.
+    private const string PlayerPage = """
+        <!doctype html>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <style>html,body{margin:0;height:100%;background:#000}iframe{display:block;width:100%;height:100%;border:0}</style>
+        <iframe id="player" allow="autoplay; encrypted-media"
+          src="https://www.tiktok.com/player/v1/VIDEO_ID?autoplay=1&loop=1&rel=0&fullscreen_button=0"></iframe>
+        <script>
+          let unmuted = false;
+          addEventListener('message', e => {
+            const player = document.getElementById('player').contentWindow;
+            if (unmuted || e.source !== player || e.data?.type !== 'onStateChange' || e.data.value !== 1) return;
+            unmuted = true;
+            player.postMessage({ type: 'unMute', 'x-tiktok-player': true }, 'https://www.tiktok.com');
+          });
+        </script>
+        """;
+
     private WebView? _web;
 
     protected override async void OnCreate(Bundle? savedInstanceState)
@@ -64,8 +87,10 @@ public class MainActivity : Activity
         _web.Settings.DomStorageEnabled = true;
         _web.Settings.MediaPlaybackRequiresUserGesture = false;
         _web.SetWebViewClient(new PlayerClient());
+        // The player is a third-party frame inside our page; its cookies are wiped in OnDestroy.
+        CookieManager.Instance?.SetAcceptThirdPartyCookies(_web, true);
         SetContent(_web);
-        _web.LoadUrl($"https://www.tiktok.com/player/v1/{id}?autoplay=1&loop=1&rel=0&fullscreen_button=0");
+        _web.LoadDataWithBaseURL(PageOrigin, PlayerPage.Replace("VIDEO_ID", id), "text/html", "utf-8", null);
 
         if (!OperatingSystem.IsAndroidVersionAtLeast(26)) return;
         try
@@ -145,23 +170,9 @@ public class MainActivity : Activity
 
     private sealed class PlayerClient : WebViewClient
     {
-        // The player autoplays muted. Unmute once, when playback first starts, using the embed
-        // player's message API; muting by hand afterwards sticks.
-        private const string Unmute = """
-            (() => {
-              const timer = setInterval(() => {
-                const video = document.querySelector('video');
-                if (!video || video.paused || video.currentTime === 0) return;
-                clearInterval(timer);
-                window.postMessage({ type: 'unMute', 'x-tiktok-player': true }, '*');
-              }, 200);
-              setTimeout(() => clearInterval(timer), 15000);
-            })();
-            """;
-
-        public override void OnPageFinished(WebView? view, string? url) => view?.EvaluateJavascript(Unmute, null);
-
-        // Blocks every navigation away from the player: no feed, no "open in app".
-        public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request) => true;
+        // Blocks every navigation except the player frame itself: no feed, no "open in app".
+        public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request) =>
+            request is null || request.IsForMainFrame ||
+            request.Url?.ToString()?.StartsWith("https://www.tiktok.com/player/v1/") != true;
     }
 }
